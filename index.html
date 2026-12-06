@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#172b4d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="JEDN" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <title>Jesús el Deseado de las Naciones</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><div class="brand-mark">✦</div><div><strong>JEDN</strong><small>Jesús el Deseado<br>de las Naciones</small></div></div>
+      <div class="side-label">MENÚ PRINCIPAL</div>
+      <nav id="navigation">
+        <button class="nav-item active" data-view="dashboard"><span>▦</span> Inicio</button>
+        <button class="nav-item" data-view="members"><span>♙</span> Miembros y visitas</button>
+        <button class="nav-item" data-view="teams"><span>♧</span> Equipos y servidores</button>
+        <button class="nav-item" data-view="services"><span>✧</span> Cultos y reuniones</button>
+        <button class="nav-item" data-view="calendar"><span>▦</span> Calendario</button>
+        <button class="nav-item" data-view="news"><span>▤</span> Comunicaciones</button>
+        <button class="nav-item" data-view="approvals"><span>✓</span> Solicitudes <i class="count">3</i></button>
+      </nav>
+      <div class="sidebar-bottom"><div class="user-mini"><div class="avatar">AD</div><div><strong>Administrador</strong><small>Acceso de prueba</small></div></div><small class="demo-note">Versión inicial · Datos de ejemplo</small></div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar"><button class="menu-toggle" id="menuToggle" aria-label="Abrir menú">☰</button><div class="breadcrumb">Comunidad <span>/</span> <strong id="currentPage">Inicio</strong></div><div class="top-actions"><span class="today" id="today"></span><button class="icon-button" title="Notificaciones">♧</button><div class="avatar small">AD</div></div></header>
+      <section class="content" id="content"></section>
+      <footer>Jesús el Deseado de las Naciones <span>·</span> Plataforma de gestión de la comunidad</footer>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="app.js"></script>
+  <script>if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(console.error)); }</script>
+</body>
+</html>
