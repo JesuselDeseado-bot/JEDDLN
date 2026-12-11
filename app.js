@@ -55,12 +55,16 @@ const isAdmin = () => ADMIN_ROLES.has(currentProfile?.rol);
 const canManageMembership = () => isAdmin() || currentProfile?.rol === 'lider';
 
 function getCordobaDateParts(date) {
+  const normalizedDate = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(normalizedDate.getTime())) {
+    throw new Error('La fecha de la actividad no es válida.');
+  }
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: CORDOBA_TIME_ZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
-  }).formatToParts(date);
+  }).formatToParts(normalizedDate);
   return Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, Number(part.value)]));
 }
 
