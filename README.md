@@ -27,7 +27,8 @@ Desde esta carpeta, iniciar un servidor local (por ejemplo, con VS Code y la ext
 - Miembros y equipos integrados con las tablas, vistas y funciones RPC existentes en Supabase.
 - Gestión de usuarios y accesos exclusiva para `super_admin`, a través de la Edge Function `admin-user-management`; las invitaciones se envían solo tras confirmación explícita.
 - Los enlaces de invitación usan la URL de sitio configurada en Supabase Auth y permiten establecer una contraseña al aceptarlos.
-- Cultos, calendario, comunicaciones y solicitudes permanecen pendientes y no muestran datos ficticios.
+- Calendario y actividades se consulta desde `public.eventos`; la lectura respeta RLS y las escrituras administrativas usan exclusivamente `crear_evento`, `editar_evento` y `cancelar_evento`.
+- Cultos, comunicaciones y solicitudes permanecen pendientes y no muestran datos ficticios.
 - El service worker almacena solo recursos del shell; no guarda respuestas de Supabase ni datos autenticados.
 
 ## Próximas etapas

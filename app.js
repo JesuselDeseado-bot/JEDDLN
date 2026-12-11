@@ -18,7 +18,7 @@ const names = {
   teams: 'Equipos y servidores',
   users: 'Usuarios y accesos',
   services: 'Cultos y reuniones',
-  calendar: 'Calendario',
+  calendar: 'Calendario y actividades',
   news: 'Comunicaciones',
   approvals: 'Solicitudes'
 };
@@ -39,6 +39,10 @@ let currentView;
 let authNotice = '';
 let passwordSetupRequired = authHashParams.get('type') === 'invite' || authQueryParams.get('type') === 'invite';
 let passwordJustSet = false;
+const EVENT_TYPES = ['culto', 'reunion', 'evento', 'ensayo', 'capacitacion', 'otro'];
+const CORDOBA_TIME_ZONE = 'America/Argentina/Cordoba';
+let calendarMonth = getCordobaMonth(new Date());
+let calendarRequest = 0;
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;',
@@ -49,6 +53,86 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character =>
 })[character]);
 const isAdmin = () => ADMIN_ROLES.has(currentProfile?.rol);
 const canManageMembership = () => isAdmin() || currentProfile?.rol === 'lider';
+
+function getCordobaDateParts(date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CORDOBA_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(date);
+  return Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, Number(part.value)]));
+}
+
+function getCordobaMonth(date) {
+  const { year, month } = getCordobaDateParts(date);
+  return new Date(Date.UTC(year, month - 1, 1));
+}
+
+function cordobaDateTimeParts(value) {
+  if (!value) return {};
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CORDOBA_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(new Date(value));
+  return Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+}
+
+function cordobaDateKey(value) {
+  const parts = getCordobaDateParts(value);
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
+function cordobaLocalToIso(date, time) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(time || '');
+  if (!dateMatch || !timeMatch) throw new Error('Ingresá una fecha y un horario válidos.');
+  const [, yearText, monthText, dayText] = dateMatch;
+  const [, hourText, minuteText] = timeMatch;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute);
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (calendarCheck.getUTCFullYear() !== year || calendarCheck.getUTCMonth() !== month - 1 ||
+      calendarCheck.getUTCDate() !== day || hour > 23 || minute > 59) {
+    throw new Error('Ingresá una fecha y un horario válidos.');
+  }
+
+  let timestamp = targetUtc;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const parts = cordobaDateTimeParts(new Date(timestamp).toISOString());
+    const representedUtc = Date.UTC(
+      Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+      Number(parts.hour), Number(parts.minute)
+    );
+    timestamp += targetUtc - representedUtc;
+  }
+  const result = cordobaDateTimeParts(new Date(timestamp).toISOString());
+  if (`${result.year}-${result.month}-${result.day}T${result.hour}:${result.minute}` !== `${date}T${time}`) {
+    throw new Error('Ese horario no existe en la zona horaria de Córdoba.');
+  }
+  return new Date(timestamp).toISOString();
+}
+
+function formatCordobaDate(value, options) {
+  return new Intl.DateTimeFormat('es-AR', { timeZone: CORDOBA_TIME_ZONE, ...options }).format(new Date(value));
+}
+
+function formatCordobaInput(value) {
+  const parts = cordobaDateTimeParts(value);
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`
+  };
+}
 
 function showToast(message) {
   toast.textContent = message;
@@ -188,6 +272,16 @@ async function loadAssignments() {
   return data || [];
 }
 
+async function loadUpcomingEventCount() {
+  const { count, error } = await supabase
+    .from('eventos')
+    .select('id', { count: 'exact', head: true })
+    .gte('fecha_inicio', new Date().toISOString())
+    .eq('estado', 'programado');
+  if (error) throw error;
+  return count;
+}
+
 function getOwnTeams(teams) {
   return teams.filter(team =>
     team.activo === true && (team.id === currentProfile.equipo_id || team.lider_id === currentProfile.id)
@@ -197,15 +291,20 @@ function getOwnTeams(teams) {
 function renderDashboard() {
   content.innerHTML = heading('RESUMEN GENERAL', 'Bienvenido a tu comunidad', 'Resumen de los datos disponibles para tu rol.') +
     '<div class="loading-state">Cargando información…</div>';
-  Promise.all([loadMembers(), loadTeams()])
-    .then(([members, allTeams]) => {
+  Promise.all([
+    loadMembers(),
+    loadTeams(),
+    loadUpcomingEventCount().then(count => ({ count }), error => ({ error }))
+  ])
+    .then(([members, allTeams, upcomingEvents]) => {
       if (!content.isConnected || currentProfile === undefined || currentView !== 'dashboard') return;
       const teams = (isAdmin() ? allTeams : getOwnTeams(allTeams)).filter(team => team.activo);
+      if (upcomingEvents.error) console.error('Upcoming event count request failed', upcomingEvents.error);
       content.innerHTML = heading('RESUMEN GENERAL', 'Bienvenido a tu comunidad', 'Resumen de los datos disponibles para tu rol.') + `
         <div class="stats">
           <div class="stat-card"><div class="stat-top">Miembros visibles</div><div class="stat-value">${members.length}</div><div class="stat-foot">Según los permisos de tu cuenta</div></div>
           <div class="stat-card"><div class="stat-top">Equipos visibles</div><div class="stat-value">${teams.length}</div><div class="stat-foot">Equipos activos disponibles</div></div>
-          <div class="stat-card"><div class="stat-top">Actividades</div><div class="stat-value">—</div><div class="stat-foot">Módulo pendiente de integración</div></div>
+          <div class="stat-card"><div class="stat-top">Actividades</div><div class="stat-value">${upcomingEvents.error ? '—' : upcomingEvents.count ?? 0}</div><div class="stat-foot">${upcomingEvents.error ? 'No se pudo consultar la agenda' : 'Próximos eventos programados'}</div></div>
           <div class="stat-card"><div class="stat-top">Solicitudes</div><div class="stat-value">—</div><div class="stat-foot">Módulo pendiente de integración</div></div>
         </div>
         <div class="notice"><strong>Acceso conectado:</strong> los datos de miembros y equipos se consultan con tu sesión y las políticas RLS de Supabase.</div>`;
@@ -746,10 +845,260 @@ async function renderUsers() {
   }
 }
 
+function eventTypeLabel(type) {
+ const labels = {
+   culto: 'Culto',
+   reunion: 'Reunión',
+   evento: 'Evento',
+   ensayo: 'Ensayo',
+   capacitacion: 'Capacitación',
+   otro: 'Otro'
+ };
+ return labels[type] || type;
+}
+
+function renderCalendarGrid(month, events) {
+ const year = month.getUTCFullYear();
+ const monthIndex = month.getUTCMonth();
+ const firstDay = new Date(Date.UTC(year, monthIndex, 1));
+ const leadingDays = (firstDay.getUTCDay() + 6) % 7;
+ const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+ const cellCount = Math.ceil((leadingDays + daysInMonth) / 7) * 7;
+ const eventCounts = new Map();
+ events.forEach(event => {
+   const key = cordobaDateKey(event.fecha_inicio);
+   eventCounts.set(key, (eventCounts.get(key) || 0) + 1);
+ });
+ const weekdayNames = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+ const weekdays = weekdayNames.map(day => `<div class="calendar-weekday">${day}</div>`).join('');
+ const days = Array.from({ length: cellCount }, (_, index) => {
+   const day = index - leadingDays + 1;
+   const inMonth = day >= 1 && day <= daysInMonth;
+   if (!inMonth) {
+     const outsideDay = day < 1
+       ? new Date(Date.UTC(year, monthIndex, day)).getUTCDate()
+       : day - daysInMonth;
+     return `<div class="calendar-day outside-month" aria-hidden="true"><b>${outsideDay}</b></div>`;
+   }
+   const key = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+   const eventCount = eventCounts.get(key) || 0;
+   const isToday = key === cordobaDateKey(new Date());
+   return `<div class="calendar-day${eventCount ? ' marked' : ''}${isToday ? ' today-cell' : ''}" aria-label="${day}, ${eventCount} actividades">
+     <b>${day}</b>${eventCount ? `<span class="calendar-event-count">${eventCount}</span>` : ''}
+   </div>`;
+ }).join('');
+ return `<div class="calendar-grid-wrap"><div class="calendar-weekdays">${weekdays}</div><div class="calendar-grid">${days}</div></div>`;
+}
+
+function renderEventCard(event, teams) {
+ const startDate = formatCordobaInput(event.fecha_inicio).date;
+ const endDate = event.fecha_fin ? formatCordobaInput(event.fecha_fin).date : '';
+ const startTime = formatCordobaDate(event.fecha_inicio, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+ const endText = event.fecha_fin
+   ? ` – ${startDate === endDate ? '' : `${formatCordobaDate(event.fecha_fin, { dateStyle: 'short' })} `}${formatCordobaDate(event.fecha_fin, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`
+   : '';
+ const team = event.equipo_id ? teams.get(String(event.equipo_id)) : null;
+ const canceled = event.estado === 'cancelado';
+ return `<article class="calendar-event${canceled ? ' canceled-event' : ''}">
+   <div class="calendar-event-date">${escapeHtml(formatCordobaDate(event.fecha_inicio, { weekday: 'short', day: 'numeric', month: 'short' }))}</div>
+   <div class="calendar-event-main">
+     <div class="calendar-event-title-row"><h3>${escapeHtml(event.titulo)}</h3><span class="tag ${canceled ? 'canceled-tag' : 'gold'}">${escapeHtml(eventTypeLabel(event.tipo))}</span></div>
+     <p class="calendar-event-details">${escapeHtml(formatCordobaDate(event.fecha_inicio, { dateStyle: 'long' }))} · ${escapeHtml(startTime)}${escapeHtml(endText)}</p>
+     <p class="calendar-event-details">${escapeHtml(event.ubicacion || 'Sin lugar especificado')}${team ? ` · Equipo: ${escapeHtml(team.nombre)}` : event.equipo_id ? ' · Equipo asignado' : ' · Actividad general'}</p>
+     ${event.descripcion ? `<p class="calendar-event-description">${escapeHtml(event.descripcion)}</p>` : ''}
+   </div>
+   <span class="status ${canceled ? 'canceled-status' : ''}">${canceled ? 'Cancelado' : 'Programado'}</span>
+   ${isAdmin() ? `<div class="calendar-event-actions">
+     <button class="action-link" type="button" data-edit-event="${escapeHtml(event.id)}">Editar</button>
+     ${!canceled ? `<button class="action-link danger-link" type="button" data-cancel-event="${escapeHtml(event.id)}">Cancelar</button>` : ''}
+   </div>` : ''}
+ </article>`;
+}
+
+function eventFormFields(event, teams) {
+ const start = event.fecha_inicio ? formatCordobaInput(event.fecha_inicio) : {};
+ const end = event.fecha_fin ? formatCordobaInput(event.fecha_fin) : {};
+ const selectedTeam = event.equipo_id == null
+   ? (event.id == null ? '' : 'general')
+   : String(event.equipo_id);
+ const availableTeams = teams.filter(team => team.activo || String(team.id) === selectedTeam);
+ return `
+   <label for="eventTitle">Título</label><input id="eventTitle" name="titulo" required value="${escapeHtml(event.titulo || '')}">
+   <label for="eventType">Tipo</label><select id="eventType" name="tipo" required>
+     <option value="" disabled ${event.tipo ? '' : 'selected'}>Seleccionar tipo</option>
+     ${EVENT_TYPES.map(type => `<option value="${type}" ${event.tipo === type ? 'selected' : ''}>${escapeHtml(eventTypeLabel(type))}</option>`).join('')}
+   </select>
+   <div class="event-date-fields">
+     <div><label for="eventStartDate">Fecha de inicio</label><input id="eventStartDate" name="fecha_inicio" type="date" required value="${escapeHtml(start.date || '')}"></div>
+     <div><label for="eventStartTime">Hora de inicio</label><input id="eventStartTime" name="hora_inicio" type="time" required value="${escapeHtml(start.time || '')}"></div>
+     <div><label for="eventEndDate">Fecha de finalización</label><input id="eventEndDate" name="fecha_fin" type="date" value="${escapeHtml(end.date || '')}"></div>
+     <div><label for="eventEndTime">Hora de finalización</label><input id="eventEndTime" name="hora_fin" type="time" value="${escapeHtml(end.time || '')}"></div>
+   </div>
+   <label for="eventLocation">Ubicación</label><input id="eventLocation" name="ubicacion" value="${escapeHtml(event.ubicacion || '')}">
+   <label for="eventTeam">Equipo</label><select id="eventTeam" name="equipo_id" required>
+     <option value="" disabled ${selectedTeam ? '' : 'selected'}>Seleccionar alcance</option>
+     <option value="general" ${selectedTeam === 'general' ? 'selected' : ''}>Actividad general de la iglesia</option>
+     ${availableTeams.map(team => `<option value="${escapeHtml(team.id)}" ${String(team.id) === selectedTeam ? 'selected' : ''}>${escapeHtml(team.nombre)}</option>`).join('')}
+   </select>
+   <p class="notice">Las actividades generales son visibles para toda la comunidad. Las actividades de equipo solo son visibles para los integrantes autorizados</p>
+   <label for="eventDescription">Descripción</label><textarea id="eventDescription" name="descripcion" rows="3">${escapeHtml(event.descripcion || '')}</textarea>`;
+}
+
+function eventFormValues(formData) {
+ const title = String(formData.get('titulo') || '').trim();
+ const type = String(formData.get('tipo') || '');
+ const scope = String(formData.get('equipo_id') || '');
+ if (!title) throw new Error('Ingresá el título de la actividad.');
+ if (!EVENT_TYPES.includes(type)) throw new Error('Seleccioná un tipo de actividad válido.');
+ if (!scope) throw new Error('Seleccioná un alcance para la actividad.');
+ const start = cordobaLocalToIso(String(formData.get('fecha_inicio') || ''), String(formData.get('hora_inicio') || ''));
+ const endDate = String(formData.get('fecha_fin') || '');
+ const endTime = String(formData.get('hora_fin') || '');
+ if (Boolean(endDate) !== Boolean(endTime)) {
+   throw new Error('Completá la fecha y la hora de finalización, o dejá ambas vacías.');
+ }
+ const end = endDate ? cordobaLocalToIso(endDate, endTime) : null;
+ if (end && new Date(end) < new Date(start)) {
+   throw new Error('La finalización no puede ser anterior al inicio.');
+ }
+ return {
+   titulo: title,
+   tipo: type,
+   fecha_inicio: start,
+   descripcion: optionalValue(formData, 'descripcion'),
+   fecha_fin: end,
+   ubicacion: optionalValue(formData, 'ubicacion'),
+   equipo_id: scope === 'general' ? null : scope
+ };
+}
+
+function openEventDialog(event = {}, teams = []) {
+ if (!isAdmin()) return;
+ const editing = event.id != null;
+ openDialog(editing ? 'Editar actividad' : 'Crear actividad', eventFormFields(event, teams), async formData => {
+   const values = eventFormValues(formData);
+   const eventArgs = {
+     p_titulo: values.titulo,
+     p_tipo: values.tipo,
+     p_fecha_inicio: values.fecha_inicio,
+     p_descripcion: values.descripcion,
+     p_fecha_fin: values.fecha_fin,
+     p_ubicacion: values.ubicacion,
+     p_equipo_id: values.equipo_id
+   };
+   const { error } = editing
+     ? await supabase.rpc('editar_evento', { p_evento_id: event.id, ...eventArgs })
+     : await supabase.rpc('crear_evento', eventArgs);
+   if (error) throw error;
+   showToast(editing ? 'Actividad actualizada.' : 'Actividad creada.');
+   await renderCalendar();
+ });
+}
+
+async function cancelEvent(event, button) {
+ if (!isAdmin() || event.estado === 'cancelado') return;
+ if (!window.confirm(`¿Confirmás cancelar la actividad "${event.titulo}"?`)) return;
+ button.disabled = true;
+ try {
+   const { error } = await supabase.rpc('cancelar_evento', { p_evento_id: event.id });
+   if (error) throw error;
+   showToast('Actividad cancelada.');
+   await renderCalendar();
+ } catch (error) {
+   console.error('Event cancellation failed', error);
+   showToast(`No se pudo cancelar la actividad: ${error.message}`);
+   button.disabled = false;
+ }
+}
+
+async function renderCalendar() {
+ const requestId = ++calendarRequest;
+ const year = calendarMonth.getUTCFullYear();
+ const monthIndex = calendarMonth.getUTCMonth();
+ const monthLabel = new Intl.DateTimeFormat('es-AR', {
+   timeZone: CORDOBA_TIME_ZONE,
+   month: 'long',
+   year: 'numeric'
+ }).format(new Date(Date.UTC(year, monthIndex, 15, 12)));
+ const addButton = isAdmin() ? '<button class="primary-btn" id="addEventButton" type="button">＋ Crear actividad</button>' : '';
+ const pageHeading = heading('AGENDA', 'Calendario y actividades', 'Organizá y consultá las actividades de nuestra comunidad.', addButton);
+ const calendarToolbar = `<section class="panel calendar-panel">
+   <div class="calendar-toolbar">
+     <h2>${escapeHtml(monthLabel)}</h2>
+     <div class="calendar-toolbar-actions">
+       <button class="secondary-btn" id="calendarToday" type="button">Hoy</button>
+       <button class="secondary-btn calendar-nav-button" id="calendarPrevious" type="button" aria-label="Mes anterior">‹</button>
+       <button class="secondary-btn calendar-nav-button" id="calendarNext" type="button" aria-label="Mes siguiente">›</button>
+     </div>
+   </div>
+   <div class="loading-state">Cargando actividades…</div>
+ </section>`;
+ content.innerHTML = pageHeading + calendarToolbar;
+
+ try {
+   const start = cordobaLocalToIso(`${year}-${String(monthIndex + 1).padStart(2, '0')}-01`, '00:00');
+   const nextMonth = new Date(Date.UTC(year, monthIndex + 1, 1));
+   const end = cordobaLocalToIso(`${nextMonth.getUTCFullYear()}-${String(nextMonth.getUTCMonth() + 1).padStart(2, '0')}-01`, '00:00');
+   const [eventResult, teams] = await Promise.all([
+     supabase.from('eventos')
+       .select('id,titulo,descripcion,tipo,fecha_inicio,fecha_fin,ubicacion,equipo_id,estado,creado_por,created_at,updated_at')
+       .gte('fecha_inicio', start)
+       .lt('fecha_inicio', end)
+       .order('fecha_inicio', { ascending: true }),
+     loadTeams()
+   ]);
+   if (eventResult.error) throw eventResult.error;
+   if (requestId !== calendarRequest || currentProfile === undefined || currentView !== 'calendar') return;
+   const events = [...new Map((eventResult.data || []).map(event => [String(event.id), event])).values()];
+   const teamMap = new Map(teams.map(team => [String(team.id), team]));
+   content.innerHTML = pageHeading + `<section class="panel calendar-panel">
+     <div class="calendar-toolbar">
+       <h2>${escapeHtml(monthLabel)}</h2>
+       <div class="calendar-toolbar-actions">
+         <button class="secondary-btn" id="calendarToday" type="button">Hoy</button>
+         <button class="secondary-btn calendar-nav-button" id="calendarPrevious" type="button" aria-label="Mes anterior">‹</button>
+         <button class="secondary-btn calendar-nav-button" id="calendarNext" type="button" aria-label="Mes siguiente">›</button>
+       </div>
+     </div>
+     ${renderCalendarGrid(calendarMonth, events)}
+   </section>
+   <section class="calendar-agenda">
+     <div class="calendar-agenda-heading"><h2>Agenda del mes</h2><span>${events.length} ${events.length === 1 ? 'actividad' : 'actividades'}</span></div>
+     ${events.length
+       ? `<div class="calendar-event-list">${events.map(event => renderEventCard(event, teamMap)).join('')}</div>`
+       : '<div class="empty-state panel">No hay actividades para este mes.</div>'}
+   </section>`;
+
+   document.getElementById('calendarPrevious').addEventListener('click', () => {
+     calendarMonth = new Date(Date.UTC(year, monthIndex - 1, 1));
+     void renderCalendar();
+   });
+   document.getElementById('calendarNext').addEventListener('click', () => {
+     calendarMonth = new Date(Date.UTC(year, monthIndex + 1, 1));
+     void renderCalendar();
+   });
+   document.getElementById('calendarToday').addEventListener('click', () => {
+     calendarMonth = getCordobaMonth(new Date());
+     void renderCalendar();
+   });
+   document.getElementById('addEventButton')?.addEventListener('click', () => openEventDialog({}, teams));
+   content.querySelectorAll('[data-edit-event]').forEach(button => button.addEventListener('click', () => {
+     const event = events.find(item => String(item.id) === button.dataset.editEvent);
+     if (event) openEventDialog(event, teams);
+   }));
+   content.querySelectorAll('[data-cancel-event]').forEach(button => button.addEventListener('click', () => {
+     const event = events.find(item => String(item.id) === button.dataset.cancelEvent);
+     if (event) void cancelEvent(event, button);
+   }));
+ } catch (error) {
+   if (requestId !== calendarRequest) return;
+   showPageError(error, 'calendar');
+ }
+}
+
 function renderPendingModule(view) {
   const moduleNames = {
     services: ['ORGANIZACIÓN', 'Cultos y reuniones'],
-    calendar: ['AGENDA', 'Calendario de actividades'],
     news: ['COMUNICACIÓN', 'Novedades y anuncios'],
     approvals: ['ACCESOS', 'Solicitudes']
   };
@@ -764,7 +1113,7 @@ const renderers = {
   teams: renderTeams,
   users: renderUsers,
   services: () => renderPendingModule('services'),
-  calendar: () => renderPendingModule('calendar'),
+  calendar: renderCalendar,
   news: () => renderPendingModule('news'),
   approvals: () => renderPendingModule('approvals')
 };
@@ -853,6 +1202,7 @@ document.getElementById('logoutButton').addEventListener('click', async () => {
   }
 });
 document.getElementById('today').textContent = new Intl.DateTimeFormat('es-AR', {
+  timeZone: CORDOBA_TIME_ZONE,
   weekday: 'short',
   day: 'numeric',
   month: 'short'
