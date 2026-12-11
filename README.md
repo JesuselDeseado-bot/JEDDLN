@@ -1,4 +1,4 @@
-# Jesús el Deseado de las Naciones — prototipo PWA
+# Jesús el Deseado de las Naciones — plataforma PWA
 
 ## Qué es esta versión
 Prototipo web adaptable y preparado como PWA (Progressive Web App). Se puede instalar desde un enlace en iOS y Android, sin publicarlo en App Store o Google Play. También se puede abrir desde computadoras.
@@ -13,15 +13,24 @@ Prototipo web adaptable y preparado como PWA (Progressive Web App). Se puede ins
 ## Probar localmente
 Desde esta carpeta, iniciar un servidor local (por ejemplo, con VS Code y la extensión Live Server) y abrir la URL local. Para probar instalación en teléfonos, el sitio debe estar publicado con HTTPS.
 
-## Alcance y límites
-- Incluye navegación de demostración por panel, miembros, equipos, cultos, calendario, comunicaciones y solicitudes.
-- Incluye manifest, iconos y service worker para instalación y caché básica de la interfaz.
-- Los datos siguen siendo ficticios y locales al prototipo. No hay cuentas reales, base de datos compartida, aprobación efectiva, permisos, sincronización ni notificaciones push.
-- No cargar datos personales reales hasta implementar autenticación, base de datos y reglas de seguridad.
+## Configuración de Supabase
+- `supabase-config.js` contiene la URL del proyecto y la clave publicable usada por el frontend.
+- La clave publishable/anon es pública por diseño. Nunca colocar `service_role`, contraseñas ni secretos en este archivo.
+- La autenticación usa correo y contraseña de Supabase Auth. El acceso a perfiles, miembros y equipos sigue sujeto a RLS y a las validaciones de las funciones RPC existentes.
+- La aplicación importa `@supabase/supabase-js` v2 desde esm.sh; se requiere conexión a internet para cargar ese módulo.
+- Abrir el proyecto desde un servidor HTTPS (o localhost) para que el service worker y la PWA funcionen.
+- Para GitHub Pages en este repositorio, publicar desde la rama `integrar-supabase`; el manifest, los iconos y el service worker usan rutas relativas al subdirectorio del proyecto.
+- Antes de enviar invitaciones desde la URL publicada, configurar esa URL de GitHub Pages como URL de sitio y permitirla en los Redirect URLs de Supabase Auth. La aplicación no fuerza un `redirectTo` alternativo.
+
+## Alcance de esta etapa
+- Inicio de sesión, verificación del perfil activo y roles `super_admin`, `admin`, `lider` y `servidor`.
+- Miembros y equipos integrados con las tablas, vistas y funciones RPC existentes en Supabase.
+- Gestión de usuarios y accesos exclusiva para `super_admin`, a través de la Edge Function `admin-user-management`; las invitaciones se envían solo tras confirmación explícita.
+- Los enlaces de invitación usan la URL de sitio configurada en Supabase Auth y permiten establecer una contraseña al aceptarlos.
+- Cultos, calendario, comunicaciones y solicitudes permanecen pendientes y no muestran datos ficticios.
+- El service worker almacena solo recursos del shell; no guarda respuestas de Supabase ni datos autenticados.
 
 ## Próximas etapas
-1. Publicar el prototipo bajo HTTPS.
-2. Crear proyecto Supabase y modelo de datos.
-3. Implementar autenticación y aprobación de solicitudes.
-4. Configurar roles y permisos por área.
-5. Implementar notificaciones y pruebas en iOS/Android.
+1. Probar en el proyecto desplegado un inicio de sesión por cada rol.
+2. Confirmar con datos reales que las políticas RLS y los RPC permiten las operaciones esperadas.
+3. Implementar los módulos pendientes y sus permisos cuando se definan sus contratos.
