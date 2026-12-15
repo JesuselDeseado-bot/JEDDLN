@@ -20,15 +20,17 @@ Desde esta carpeta, iniciar un servidor local (por ejemplo, con VS Code y la ext
 - La aplicación importa `@supabase/supabase-js` v2 desde esm.sh; se requiere conexión a internet para cargar ese módulo.
 - Abrir el proyecto desde un servidor HTTPS (o localhost) para que el service worker y la PWA funcionen.
 - Para GitHub Pages en este repositorio, publicar desde la rama `integrar-supabase`; el manifest, los iconos y el service worker usan rutas relativas al subdirectorio del proyecto.
-- Antes de enviar invitaciones desde la URL publicada, configurar esa URL de GitHub Pages como URL de sitio y permitirla en los Redirect URLs de Supabase Auth. La aplicación no fuerza un `redirectTo` alternativo.
+- Antes de enviar invitaciones desde la URL publicada, configurar esa URL de GitHub Pages como URL de sitio y permitirla en los Redirect URLs de Supabase Auth. El flujo de invitación usa la URL de sitio configurada en Supabase Auth.
 
 ## Alcance de esta etapa
 - Inicio de sesión, verificación del perfil activo y roles `super_admin`, `admin`, `lider` y `servidor`.
 - Miembros y equipos integrados con las tablas, vistas y funciones RPC existentes en Supabase.
 - Gestión de usuarios y accesos exclusiva para `super_admin`, a través de la Edge Function `admin-user-management`; las invitaciones se envían solo tras confirmación explícita.
 - Los enlaces de invitación usan la URL de sitio configurada en Supabase Auth y permiten establecer una contraseña al aceptarlos.
+- La recuperación de contraseña envía un enlace que regresa a la URL publicada de GitHub Pages y reutiliza el formulario de establecimiento de contraseña.
 - Calendario y actividades se consulta desde `public.eventos`; la lectura respeta RLS y las escrituras administrativas usan exclusivamente `crear_evento`, `editar_evento` y `cancelar_evento`.
-- Cultos, comunicaciones y solicitudes permanecen pendientes y no muestran datos ficticios.
+- Planificación de cultos integra eventos, planes por equipo y tareas mediante las tablas y funciones RPC existentes; la lectura y las operaciones respetan RLS y los permisos validados por Supabase.
+- Comunicaciones y solicitudes permanecen pendientes y no muestran datos ficticios.
 - El service worker almacena solo recursos del shell; no guarda respuestas de Supabase ni datos autenticados.
 
 ## Próximas etapas

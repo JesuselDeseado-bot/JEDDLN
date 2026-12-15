@@ -7,17 +7,19 @@ const authMessage = document.getElementById('authMessage');
 const loginForm = document.getElementById('loginForm');
 const passwordSetupForm = document.getElementById('passwordSetupForm');
 const passwordSetupMessage = document.getElementById('passwordSetupMessage');
+const forgotPasswordLink = document.getElementById('forgotPasswordLink');
 const dialog = document.getElementById('appDialog');
 const dialogContent = document.getElementById('dialogContent');
 const authHashParams = new URLSearchParams(window.location.hash.slice(1));
 const authQueryParams = new URLSearchParams(window.location.search);
+const authLinkType = authHashParams.get('type') || authQueryParams.get('type');
 
 const names = {
   dashboard: 'Inicio',
   members: 'Miembros y visitas',
   teams: 'Equipos y servidores',
   users: 'Usuarios y accesos',
-  services: 'Cultos y reuniones',
+  services: 'Planificación de cultos',
   calendar: 'Calendario y actividades',
   news: 'Comunicaciones',
   approvals: 'Solicitudes'
@@ -37,12 +39,16 @@ let toastTimer;
 let sessionRequest = 0;
 let currentView;
 let authNotice = '';
-let passwordSetupRequired = authHashParams.get('type') === 'invite' || authQueryParams.get('type') === 'invite';
+let passwordSetupType = ['invite', 'recovery'].includes(authLinkType) ? authLinkType : '';
+let passwordSetupRequired = Boolean(passwordSetupType);
 let passwordJustSet = false;
 const EVENT_TYPES = ['culto', 'reunion', 'evento', 'ensayo', 'capacitacion', 'otro'];
 const CORDOBA_TIME_ZONE = 'America/Argentina/Cordoba';
 let calendarMonth = getCordobaMonth(new Date());
 let calendarRequest = 0;
+let servicesRequest = 0;
+let servicesCache;
+let serviceDetail;
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;',
@@ -149,15 +155,26 @@ function heading(kicker, title, description, button = '') {
   return `<div class="page-heading"><div><div class="eyebrow">${escapeHtml(kicker)}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p></div>${button}</div>`;
 }
 
+function updatePasswordSetupCopy() {
+  const isRecovery = passwordSetupType === 'recovery';
+  document.getElementById('passwordSetupTitle').textContent = isRecovery ? 'Restablecer contraseña' : 'Establecer contraseña';
+  document.getElementById('passwordSetupDescription').textContent = isRecovery
+    ? 'Ingresá una nueva contraseña para recuperar el acceso a tu cuenta.'
+    : 'Creá una contraseña para completar la activación de tu acceso.';
+}
+
 function showAuth(message = '') {
   appShell.hidden = true;
   authScreen.hidden = false;
   loginForm.hidden = passwordSetupRequired;
   passwordSetupForm.hidden = !passwordSetupRequired;
+  updatePasswordSetupCopy();
   authMessage.textContent = message || authNotice;
+  authMessage.classList.remove('success-message');
   passwordSetupMessage.textContent = message || authNotice;
   document.getElementById('loginSubmit').disabled = !supabase;
   document.getElementById('loginSubmit').textContent = supabase ? 'Ingresar' : 'Conectando…';
+  forgotPasswordLink.setAttribute('aria-disabled', String(!supabase));
   document.getElementById('passwordSetupSubmit').disabled = !supabase;
 }
 
@@ -166,6 +183,7 @@ function showPasswordSetup(message = '') {
   appShell.hidden = true;
   loginForm.hidden = true;
   passwordSetupForm.hidden = false;
+  updatePasswordSetupCopy();
   passwordSetupMessage.textContent = message;
   document.getElementById('passwordSetupSubmit').disabled = !supabase;
 }
@@ -196,7 +214,10 @@ async function setAuthenticatedSession(session) {
   if (!session?.user) {
     currentUser = undefined;
     currentProfile = undefined;
-    showAuth(passwordSetupRequired ? 'El enlace de invitación no contiene una sesión válida o ya venció.' : authNotice);
+    const invalidLinkMessage = passwordSetupType === 'recovery'
+      ? 'El enlace de recuperación no contiene una sesión válida o ya venció. Solicitá uno nuevo.'
+      : 'El enlace de invitación no contiene una sesión válida o ya venció.';
+    showAuth(passwordSetupRequired ? invalidLinkMessage : authNotice);
     return;
   }
 
@@ -222,7 +243,7 @@ async function setAuthenticatedSession(session) {
   }
   if (!profile || profile.activo !== true || !ALLOWED_ROLES.has(profile.rol)) {
     authNotice = passwordJustSet
-      ? 'Tu contraseña fue configurada, pero la cuenta aún no está activa. Contactá a un administrador.'
+      ? 'Tu contraseña fue actualizada, pero la cuenta aún no está activa. Contactá a un administrador.'
       : 'Tu cuenta no tiene un perfil activo con un rol habilitado. Contactá a un administrador.';
     passwordJustSet = false;
     currentUser = undefined;
@@ -235,11 +256,13 @@ async function setAuthenticatedSession(session) {
   }
 
   authNotice = '';
+  const showPasswordUpdated = passwordJustSet;
   passwordJustSet = false;
   currentProfile = profile;
   setUserIdentity();
   showApp();
   navigate('dashboard');
+  if (showPasswordUpdated) showToast('Contraseña actualizada correctamente.');
 }
 
 function showPageError(error, expectedView) {
@@ -995,7 +1018,8 @@ function openEventDialog(event = {}, teams = []) {
      : await supabase.rpc('crear_evento', eventArgs);
    if (error) throw error;
    showToast(editing ? 'Actividad actualizada.' : 'Actividad creada.');
-   await renderCalendar();
+   if (currentView === 'services') await renderServices();
+   else await renderCalendar();
  });
 }
 
@@ -1102,7 +1126,6 @@ async function renderCalendar() {
 
 function renderPendingModule(view) {
   const moduleNames = {
-    services: ['ORGANIZACIÓN', 'Cultos y reuniones'],
     news: ['COMUNICACIÓN', 'Novedades y anuncios'],
     approvals: ['ACCESOS', 'Solicitudes']
   };
@@ -1111,12 +1134,475 @@ function renderPendingModule(view) {
     '<div class="empty-state">Pendiente de implementación. No se muestran datos de ejemplo.</div>';
 }
 
+const PLAN_STATES = [
+  ['pendiente', 'Pendiente'],
+  ['en_preparacion', 'En preparación'],
+  ['listo', 'Listo']
+];
+const TASK_STATES = {
+  pendiente: 'Pendiente',
+  aceptada: 'Aceptada',
+  rechazada: 'Rechazada',
+  en_progreso: 'En progreso',
+  completada: 'Completada'
+};
+
+function serviceStateLabel(state) {
+  return TASK_STATES[state] || PLAN_STATES.find(([value]) => value === state)?.[1] ||
+    String(state || 'pendiente').replaceAll('_', ' ');
+}
+
+function serviceStateClass(state) {
+  if (state === 'pendiente') return 'pending';
+  if (state === 'rechazada') return 'rejected';
+  if (state === 'en_preparacion' || state === 'en_progreso') return 'in-progress';
+  if (state === 'listo' || state === 'completada' || state === 'aceptada') return 'complete';
+  return '';
+}
+
+function visibleServiceTeams(event, teams) {
+  const eventTeamId = event.equipo_id == null ? null : String(event.equipo_id);
+  const candidates = eventTeamId
+    ? teams.filter(team => String(team.id) === eventTeamId)
+    : teams.filter(team => team.activo === true);
+  if (isAdmin()) return candidates;
+  if (currentProfile.rol === 'lider') {
+    const ownTeamIds = new Set(getOwnTeams(teams)
+      .filter(team => team.activo === true && String(team.lider_id) === String(currentProfile.id))
+      .map(team => String(team.id)));
+    return candidates.filter(team => ownTeamIds.has(String(team.id)));
+  }
+  if (currentProfile.rol === 'servidor') {
+    return candidates.filter(team => team.activo === true &&
+      String(team.id) === String(currentProfile.equipo_id));
+  }
+  return [];
+}
+
+function canManageServiceTeam(team) {
+  return Boolean(team) && currentProfile?.rol === 'lider' && team.activo === true &&
+    String(team.lider_id) === String(currentProfile.id);
+}
+
+function canCreateServicePlan(team) {
+  return Boolean(team) && (isAdmin() || canManageServiceTeam(team));
+}
+
+function canCreateServiceTask(team) {
+  return Boolean(team) && (isAdmin() || canManageServiceTeam(team));
+}
+
+function serviceEventDetails(event) {
+  const time = formatCordobaDate(event.fecha_inicio, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  });
+  return `${formatCordobaDate(event.fecha_inicio, { dateStyle: 'long' })} · ${time} · ${event.ubicacion || 'Sin ubicación'}`;
+}
+
+function renderServiceEvent(event, teams) {
+  const eventTeams = visibleServiceTeams(event, teams);
+  const description = event.descripcion
+    ? `<p class="service-event-description">${escapeHtml(event.descripcion)}</p>`
+    : '';
+  return `<article class="service-event panel">
+    <div class="service-event-heading">
+      <div>
+        <div class="calendar-event-title-row"><h2>${escapeHtml(event.titulo)}</h2><span class="tag gold">${escapeHtml(eventTypeLabel(event.tipo))}</span></div>
+        <p class="calendar-event-details">${escapeHtml(serviceEventDetails(event))}</p>
+        ${description}
+      </div>
+    </div>
+    <div class="service-team-list">
+      ${eventTeams.map(team => `<div class="service-team-row">
+        <div><strong>${escapeHtml(team.nombre)}</strong><small>${event.equipo_id == null ? 'Equipo activo' : 'Culto específico del equipo'}</small></div>
+        <button class="secondary-btn" type="button" data-service-event="${escapeHtml(event.id)}" data-service-team="${escapeHtml(team.id)}">${currentProfile.rol === 'servidor' ? 'Mis tareas' : 'Ver detalle'}</button>
+      </div>`).join('')}
+      ${eventTeams.length ? '' : '<p class="form-hint">No hay equipos disponibles para esta actividad.</p>'}
+    </div>
+  </article>`;
+}
+
+function bindServiceDetailButtons() {
+  content.querySelectorAll('[data-service-event]').forEach(button => {
+    button.addEventListener('click', () => {
+      void renderServiceDetail(button.dataset.serviceEvent, button.dataset.serviceTeam);
+    });
+  });
+}
+
+async function renderServices() {
+  const requestId = ++servicesRequest;
+  serviceDetail = undefined;
+  servicesCache = undefined;
+  const addButton = isAdmin()
+    ? '<button class="primary-btn" id="addServiceEvent" type="button">＋ Crear culto o reunión</button>'
+    : '';
+  content.innerHTML = heading('ORGANIZACIÓN', 'Planificación de cultos', 'Consultá los cultos y reuniones programados y su planificación por equipo.', addButton) +
+    '<div class="loading-state">Cargando cultos y reuniones…</div>';
+
+  try {
+    const [eventResult, teams] = await Promise.all([
+      supabase.from('eventos')
+        .select('id,titulo,descripcion,tipo,fecha_inicio,fecha_fin,ubicacion,equipo_id,estado')
+        .in('tipo', ['culto', 'reunion'])
+        .eq('estado', 'programado')
+        .order('fecha_inicio', { ascending: true }),
+      loadTeams()
+    ]);
+    if (eventResult.error) throw eventResult.error;
+    if (requestId !== servicesRequest || currentProfile === undefined || currentView !== 'services') return;
+    const teamsById = new Map(teams.map(team => [String(team.id), team]));
+    const events = (eventResult.data || []).filter(event =>
+      event.equipo_id == null || teamsById.has(String(event.equipo_id))
+    );
+    servicesCache = { events, teams };
+    const visibleEvents = events.filter(event =>
+      event.equipo_id == null || visibleServiceTeams(event, teams).length > 0
+    );
+    content.innerHTML = heading('ORGANIZACIÓN', 'Planificación de cultos', 'Consultá los cultos y reuniones programados y su planificación por equipo.', addButton) +
+      (visibleEvents.length
+        ? `<div class="service-event-list">${visibleEvents.map(event => renderServiceEvent(event, teams)).join('')}</div>`
+        : '<div class="empty-state panel">No hay cultos o reuniones programados disponibles para tu usuario.</div>');
+    document.getElementById('addServiceEvent')?.addEventListener('click', () => openEventDialog({}, teams));
+    bindServiceDetailButtons();
+  } catch (error) {
+    if (requestId === servicesRequest) showPageError(error, 'services');
+  }
+}
+
+function serviceDetailHeading(event, team) {
+  return heading('PLANIFICACIÓN DE CULTOS', `${event.titulo} · ${team.nombre}`,
+    serviceEventDetails(event),
+    '<button class="secondary-btn" id="backToServices" type="button">← Volver a cultos</button>');
+}
+
+function bindServiceBackButton() {
+  document.getElementById('backToServices')?.addEventListener('click', () => {
+    serviceDetail = undefined;
+    void renderServices();
+  });
+}
+
+function servicePlanFields(plan = {}) {
+  return `
+    <label for="serviceObjective">Objetivo</label><textarea id="serviceObjective" name="objetivo" rows="3">${escapeHtml(plan.objetivo || '')}</textarea>
+    <label for="serviceObservations">Observaciones</label><textarea id="serviceObservations" name="observaciones" rows="4">${escapeHtml(plan.observaciones || '')}</textarea>
+    <label for="servicePlanState">Estado</label><select id="servicePlanState" name="estado">${PLAN_STATES.map(([value, label]) => `<option value="${value}" ${(plan.estado || 'pendiente') === value ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
+}
+
+function openServicePlanDialog(event, team, plan) {
+  const editing = plan?.id != null;
+  if (editing ? !canManageServiceTeam(team) : !canCreateServicePlan(team)) return;
+  openDialog(editing ? 'Editar planificación' : 'Crear planificación del equipo', servicePlanFields(plan), async formData => {
+    const objective = optionalValue(formData, 'objetivo');
+    const observations = optionalValue(formData, 'observaciones');
+    const state = String(formData.get('estado') || 'pendiente');
+    if (!PLAN_STATES.some(([value]) => value === state)) {
+      throw new Error('Seleccioná un estado válido para la planificación.');
+    }
+    const result = editing
+      ? await supabase.rpc('actualizar_plan_equipo_culto', {
+        p_plan_id: plan.id,
+        p_objetivo: objective,
+        p_observaciones: observations,
+        p_estado: state
+      })
+      : await supabase.rpc('crear_plan_equipo_culto', {
+        p_evento_id: event.id,
+        p_equipo_id: team.id,
+        p_objetivo: objective,
+        p_observaciones: observations
+      });
+    if (result.error) throw result.error;
+    if (!editing) {
+      let createdPlanId = typeof result.data === 'string' ? result.data : result.data?.id;
+      if (!createdPlanId) {
+        const { data, error } = await supabase.from('culto_planes_equipo')
+          .select('id,evento_id,equipo_id,estado')
+          .eq('evento_id', event.id)
+          .eq('equipo_id', team.id)
+          .maybeSingle();
+        if (error || !data?.id) {
+          showToast(`La planificación se creó, pero no se pudo confirmar su estado${error ? `: ${error.message}` : '.'}`);
+          await renderServiceDetail(event.id, team.id);
+          return;
+        }
+        createdPlanId = data.id;
+      }
+      const { error } = await supabase.rpc('actualizar_plan_equipo_culto', {
+        p_plan_id: createdPlanId,
+        p_objetivo: objective,
+        p_observaciones: observations,
+        p_estado: state
+      });
+      if (error) {
+        showToast(`La planificación se creó, pero no se pudo guardar el estado: ${error.message}`);
+        await renderServiceDetail(event.id, team.id);
+        return;
+      }
+    }
+    showToast(editing ? 'Planificación actualizada.' : 'Planificación creada.');
+    await renderServiceDetail(event.id, team.id);
+  });
+}
+
+function taskAssigneeId(server) {
+  return server.id ?? server.servidor_id ?? server.perfil_id ?? server.usuario_id;
+}
+
+function taskAssigneeName(server) {
+  return [server.nombre, server.apellido].filter(Boolean).join(' ').trim() ||
+    server.nombre_completo || server.email || 'Servidor';
+}
+
+function taskServerOptions(servers, selectedId = '') {
+  return servers.map(server => {
+    const id = taskAssigneeId(server);
+    return id == null ? '' : `<option value="${escapeHtml(id)}" ${String(id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(taskAssigneeName(server))}</option>`;
+  }).join('');
+}
+
+function serviceTaskFields(task, servers) {
+  const deadline = task?.fecha_limite ? formatCordobaInput(task.fecha_limite).date : '';
+  return `
+    <label for="serviceTaskTitle">Tarea</label><input id="serviceTaskTitle" name="titulo" required value="${escapeHtml(task?.titulo || '')}">
+    <label for="serviceTaskDescription">Descripción</label><textarea id="serviceTaskDescription" name="descripcion" rows="3">${escapeHtml(task?.descripcion || '')}</textarea>
+    <label for="serviceTaskAssignee">Servidor activo del equipo</label><select id="serviceTaskAssignee" name="asignado_a" required>
+      <option value="" disabled ${task?.asignado_a == null ? 'selected' : ''}>Seleccionar servidor</option>${taskServerOptions(servers, task?.asignado_a)}
+    </select>
+    <label for="serviceTaskDeadline">Fecha límite</label><input id="serviceTaskDeadline" name="fecha_limite" type="date" value="${escapeHtml(deadline)}">`;
+}
+
+async function openServiceTaskDialog(plan, team, task, servers) {
+  const editing = task?.id != null;
+  if (editing ? !canManageServiceTeam(team) : !canCreateServiceTask(team)) return;
+  const detail = serviceDetail;
+  const availableServers = servers.filter(server => {
+    const id = taskAssigneeId(server);
+    return id != null && (server.activo == null || server.activo === true) &&
+      (server.rol == null || server.rol === 'servidor') &&
+      (server.equipo_id == null || String(server.equipo_id) === String(team.id));
+  });
+  if (!availableServers.length) {
+    showToast('No hay servidores activos disponibles para este equipo.');
+    return;
+  }
+  openDialog(editing ? 'Editar tarea' : 'Crear tarea', serviceTaskFields(task, availableServers), async formData => {
+    const deadline = optionalValue(formData, 'fecha_limite');
+    const args = {
+      p_titulo: String(formData.get('titulo') || '').trim(),
+      p_descripcion: optionalValue(formData, 'descripcion'),
+      p_asignado_a: String(formData.get('asignado_a') || ''),
+      p_fecha_limite: deadline ? cordobaLocalToIso(deadline, '23:59') : null
+    };
+    const result = editing
+      ? await supabase.rpc('editar_tarea_culto', { p_tarea_id: task.id, ...args })
+      : await supabase.rpc('crear_tarea_culto', { p_plan_id: plan.id, ...args });
+    if (result.error) throw result.error;
+    showToast(editing ? 'Tarea actualizada.' : 'Tarea creada.');
+    if (detail && currentView === 'services') await renderServiceDetail(detail.eventId, detail.teamId);
+  });
+}
+
+function renderServiceTask(task, team, servers) {
+  const ownTask = String(task.asignado_a) === String(currentProfile.id);
+  const canEdit = canManageServiceTeam(team);
+  const state = String(task.estado || 'pendiente');
+  const serverName = servers.find(server => String(taskAssigneeId(server)) === String(task.asignado_a));
+  const assignee = serverName ? taskAssigneeName(serverName) : ownTask
+    ? [currentProfile.nombre, currentProfile.apellido].filter(Boolean).join(' ')
+    : 'Servidor asignado';
+  const actions = canEdit
+    ? `<button class="action-link" type="button" data-edit-service-task="${escapeHtml(task.id)}">Editar</button>
+       <button class="action-link danger-link" type="button" data-delete-service-task="${escapeHtml(task.id)}">Eliminar</button>`
+    : currentProfile.rol === 'servidor' && ownTask
+      ? `<div class="service-task-actions">
+          ${state === 'pendiente' ? `<button class="action-link" type="button" data-task-state="aceptada" data-task-id="${escapeHtml(task.id)}">Aceptar</button><button class="action-link danger-link" type="button" data-task-state="rechazada" data-task-id="${escapeHtml(task.id)}">Rechazar</button>` : ''}
+          ${state === 'aceptada' ? `<button class="action-link" type="button" data-task-state="en_progreso" data-task-id="${escapeHtml(task.id)}">Marcar en progreso</button>` : ''}
+          ${state === 'aceptada' || state === 'en_progreso' ? `<button class="action-link" type="button" data-task-state="completada" data-task-id="${escapeHtml(task.id)}">Completar</button>` : ''}
+          <button class="action-link" type="button" data-task-response="${escapeHtml(task.id)}">Responder</button>
+        </div>`
+      : '';
+  return `<article class="service-task">
+    <div class="service-task-heading"><strong>${escapeHtml(task.titulo)}</strong><span class="status ${serviceStateClass(state)}">${escapeHtml(serviceStateLabel(state))}</span></div>
+    ${task.descripcion ? `<p>${escapeHtml(task.descripcion)}</p>` : ''}
+    <small>Asignada a: ${escapeHtml(assignee)} · Fecha límite: ${escapeHtml(task.fecha_limite ? formatCordobaDate(task.fecha_limite, { dateStyle: 'short' }) : 'Sin fecha')}</small>
+    ${task.respuesta ? `<p class="service-task-response"><strong>Respuesta:</strong> ${escapeHtml(task.respuesta)}</p>` : ''}
+    ${actions ? `<div class="service-task-footer">${actions}</div>` : ''}
+  </article>`;
+}
+
+async function deleteServiceTask(task) {
+  if (!serviceDetail || !canManageServiceTeam(serviceDetail.team)) return;
+  const detail = serviceDetail;
+  if (!window.confirm(`¿Eliminar la tarea "${task.titulo}"?`)) return;
+  try {
+    const { error } = await supabase.rpc('eliminar_tarea_culto', { p_tarea_id: task.id });
+    if (error) throw error;
+    showToast('Tarea eliminada.');
+    if (detail && currentView === 'services') await renderServiceDetail(detail.eventId, detail.teamId);
+  } catch (error) {
+    console.error('Culto task deletion failed', error);
+    showToast(`No se pudo eliminar la tarea: ${error.message}`);
+  }
+}
+
+async function updateServiceTaskState(taskId, state) {
+  const detail = serviceDetail;
+  try {
+    const { error } = await supabase.rpc('actualizar_estado_tarea_culto', {
+      p_tarea_id: taskId,
+      p_estado: state
+    });
+    if (error) throw error;
+    showToast(`Tarea actualizada: ${serviceStateLabel(state).toLowerCase()}.`);
+    if (detail && currentView === 'services') await renderServiceDetail(detail.eventId, detail.teamId);
+  } catch (error) {
+    console.error('Culto task status update failed', error);
+    showToast(`No se pudo actualizar la tarea: ${error.message}`);
+  }
+}
+
+function openServiceTaskResponse(task) {
+  if (currentProfile?.rol !== 'servidor' || String(task.asignado_a) !== String(currentProfile.id)) return;
+  const detail = serviceDetail;
+  openDialog('Responder tarea', `
+    <label for="serviceTaskResponse">Respuesta</label><textarea id="serviceTaskResponse" name="respuesta" rows="4" required>${escapeHtml(task.respuesta || '')}</textarea>`,
+  async formData => {
+    const { error } = await supabase.rpc('responder_tarea_culto', {
+      p_tarea_id: task.id,
+      p_respuesta: String(formData.get('respuesta') || '').trim()
+    });
+    if (error) throw error;
+    showToast('Respuesta guardada.');
+    if (detail && currentView === 'services') await renderServiceDetail(detail.eventId, detail.teamId);
+  });
+}
+
+async function renderServiceDetail(eventId, teamId) {
+  const requestId = ++servicesRequest;
+  const cached = servicesCache;
+  if (!cached || currentView !== 'services') return;
+  const event = cached.events.find(item => String(item.id) === String(eventId));
+  const team = cached.teams.find(item => String(item.id) === String(teamId));
+  if (!event || !team || !visibleServiceTeams(event, cached.teams).some(item => String(item.id) === String(team.id))) {
+    return renderServices();
+  }
+  serviceDetail = { eventId: event.id, teamId: team.id, event, team };
+  const pageHeading = serviceDetailHeading(event, team);
+  content.innerHTML = `${pageHeading}<div class="loading-state">Cargando planificación y tareas…</div>`;
+  bindServiceBackButton();
+
+  try {
+    let plan;
+    if (currentProfile.rol === 'servidor') {
+      const { data, error } = await supabase.from('culto_planes_equipo')
+        .select('id,evento_id,equipo_id,estado')
+        .eq('evento_id', event.id)
+        .eq('equipo_id', team.id)
+        .maybeSingle();
+      if (error) throw error;
+      plan = data;
+    } else if (isAdmin() || currentProfile.rol === 'lider') {
+      const { data, error } = await supabase.rpc('listar_planes_equipo_culto');
+      if (error) throw error;
+      const plans = Array.isArray(data) ? data : data ? [data] : [];
+      plan = plans.find(item =>
+        String(item.evento_id) === String(event.id) &&
+        String(item.equipo_id) === String(team.id)
+      );
+    } else {
+      throw new Error('Tu rol no tiene acceso a la planificación de cultos.');
+    }
+    if (requestId !== servicesRequest || currentView !== 'services') return;
+    if (!plan) {
+      const createButton = canCreateServicePlan(team)
+        ? '<button class="primary-btn" id="createServicePlan" type="button">Crear planificación del equipo</button>'
+        : '';
+      const emptyTitle = currentProfile.rol === 'servidor'
+        ? 'No tenés tareas asignadas para este culto y equipo.'
+        : 'Todavía no hay una planificación para este culto y equipo.';
+      content.innerHTML = `${pageHeading}<section class="panel service-plan">
+        <div class="panel-head"><h2>${currentProfile.rol === 'servidor' ? 'Mis tareas asignadas' : 'Planificación del equipo'}</h2>${createButton}</div>
+        <div class="empty-state">${emptyTitle}</div>
+      </section>`;
+      bindServiceBackButton();
+      document.getElementById('createServicePlan')?.addEventListener('click', () => openServicePlanDialog(event, team));
+      return;
+    }
+
+    const taskQuery = supabase.from('culto_tareas')
+      .select('id,plan_id,titulo,descripcion,asignado_a,fecha_limite,estado,respuesta')
+      .eq('plan_id', plan.id)
+      .order('fecha_limite', { ascending: true });
+    if (currentProfile.rol === 'servidor') taskQuery.eq('asignado_a', currentProfile.id);
+    const results = await Promise.all([
+      taskQuery,
+      currentProfile.rol === 'servidor'
+        ? Promise.resolve({ data: [], error: null })
+        : supabase.rpc('listar_servidores_equipo_culto', { p_equipo_id: team.id })
+    ]);
+    const [taskResult, serverResult] = results;
+    if (taskResult.error) throw taskResult.error;
+    if (serverResult.error) throw serverResult.error;
+    if (requestId !== servicesRequest || currentView !== 'services') return;
+    const tasks = (taskResult.data || []).filter(task =>
+      currentProfile.rol !== 'servidor' || String(task.asignado_a) === String(currentProfile.id)
+    );
+    const servers = serverResult.data || [];
+    const canManage = canManageServiceTeam(team);
+    const planControls = canManage
+      ? `<div class="service-plan-actions"><button class="secondary-btn" id="editServicePlan" type="button">Editar planificación</button></div>`
+      : '';
+    const taskControls = canCreateServiceTask(team)
+      ? '<button class="primary-btn" id="addServiceTask" type="button">＋ Nueva tarea</button>'
+      : '';
+    const planSection = currentProfile.rol === 'servidor' ? '' : `<section class="panel service-plan">
+        <div class="panel-head"><h2>Planificación del equipo</h2><span class="status ${serviceStateClass(plan.estado)}">${escapeHtml(serviceStateLabel(plan.estado))}</span></div>
+        <div class="service-plan-content">
+          <div><strong>Objetivo</strong><p>${escapeHtml(plan.objetivo || 'Sin objetivo definido.')}</p></div>
+          <div><strong>Observaciones</strong><p>${escapeHtml(plan.observaciones || 'Sin observaciones.')}</p></div>
+        </div>${planControls}
+      </section>`;
+    content.innerHTML = `${pageHeading}
+      ${planSection}
+      <section class="panel service-task-panel">
+        <div class="panel-head"><h2>${currentProfile.rol === 'servidor' ? 'Mis tareas asignadas' : 'Tareas del equipo'}</h2>${taskControls}</div>
+        ${tasks.length
+          ? `<div class="service-task-list">${tasks.map(task => renderServiceTask(task, team, servers)).join('')}</div>`
+          : `<div class="empty-state">${currentProfile.rol === 'servidor' ? 'No tenés tareas asignadas para esta planificación.' : 'Todavía no hay tareas en esta planificación.'}</div>`}
+      </section>`;
+    bindServiceBackButton();
+    document.getElementById('editServicePlan')?.addEventListener('click', () => openServicePlanDialog(event, team, plan));
+    document.getElementById('addServiceTask')?.addEventListener('click', () => void openServiceTaskDialog(plan, team, undefined, servers));
+    content.querySelectorAll('[data-edit-service-task]').forEach(button => button.addEventListener('click', () => {
+      const task = tasks.find(item => String(item.id) === button.dataset.editServiceTask);
+      if (task) void openServiceTaskDialog(plan, team, task, servers);
+    }));
+    content.querySelectorAll('[data-delete-service-task]').forEach(button => button.addEventListener('click', () => {
+      const task = tasks.find(item => String(item.id) === button.dataset.deleteServiceTask);
+      if (task) void deleteServiceTask(task);
+    }));
+    content.querySelectorAll('[data-task-state]').forEach(button => button.addEventListener('click', () => {
+      void updateServiceTaskState(button.dataset.taskId, button.dataset.taskState);
+    }));
+    content.querySelectorAll('[data-task-response]').forEach(button => button.addEventListener('click', () => {
+      const task = tasks.find(item => String(item.id) === button.dataset.taskResponse);
+      if (task) openServiceTaskResponse(task);
+    }));
+  } catch (error) {
+    if (requestId === servicesRequest) showPageError(error, 'services');
+  }
+}
+
 const renderers = {
   dashboard: renderDashboard,
   members: renderMembers,
   teams: renderTeams,
   users: renderUsers,
-  services: () => renderPendingModule('services'),
+  services: renderServices,
   calendar: renderCalendar,
   news: () => renderPendingModule('news'),
   approvals: () => renderPendingModule('approvals')
@@ -1126,6 +1612,7 @@ function navigate(view) {
   if (!renderers[view]) return;
   if (view === 'teams' && !isAdmin()) return;
   if (view === 'users' && currentProfile?.rol !== 'super_admin') return;
+  if (currentView === 'services' && view !== 'services') servicesRequest += 1;
   currentView = view;
   document.querySelectorAll('.nav-item').forEach(button => button.classList.toggle('active', button.dataset.view === view));
   currentPage.textContent = names[view];
@@ -1139,6 +1626,7 @@ loginForm.addEventListener('submit', async event => {
   const submit = document.getElementById('loginSubmit');
   authNotice = '';
   authMessage.textContent = '';
+  authMessage.classList.remove('success-message');
   submit.disabled = true;
   submit.textContent = 'Ingresando…';
   const formData = new FormData(loginForm);
@@ -1155,13 +1643,44 @@ loginForm.addEventListener('submit', async event => {
   }
 });
 
+forgotPasswordLink.addEventListener('click', async event => {
+  event.preventDefault();
+  if (forgotPasswordLink.getAttribute('aria-disabled') === 'true') return;
+  const emailInput = document.getElementById('loginEmail');
+  emailInput.value = emailInput.value.trim();
+  if (!emailInput.reportValidity()) return;
+
+  const email = emailInput.value;
+  authMessage.classList.remove('success-message');
+  authMessage.textContent = 'Enviando el enlace de recuperación…';
+  forgotPasswordLink.setAttribute('aria-disabled', 'true');
+  try {
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: 'https://jesuseldeseado-bot.github.io/JEDDLN/'
+    });
+    if (error) throw error;
+    authMessage.textContent = 'Si el correo está registrado, recibirás un enlace para restablecer la contraseña.';
+    authMessage.classList.add('success-message');
+  } catch (error) {
+    console.error('Password recovery request failed', error);
+    authMessage.textContent = `No se pudo enviar el enlace de recuperación: ${error.message}`;
+  } finally {
+    forgotPasswordLink.setAttribute('aria-disabled', 'false');
+  }
+});
+
 passwordSetupForm.addEventListener('submit', async event => {
   event.preventDefault();
   const submit = document.getElementById('passwordSetupSubmit');
+  const setupType = passwordSetupType;
   const formData = new FormData(passwordSetupForm);
   const password = String(formData.get('password') || '');
   const confirmation = String(formData.get('confirmPassword') || '');
   passwordSetupMessage.textContent = '';
+  if (password.length < 8) {
+    passwordSetupMessage.textContent = 'La contraseña debe tener al menos 8 caracteres.';
+    return;
+  }
   if (password !== confirmation) {
     passwordSetupMessage.textContent = 'Las contraseñas no coinciden.';
     return;
@@ -1173,6 +1692,7 @@ passwordSetupForm.addEventListener('submit', async event => {
     const { error } = await supabase.auth.updateUser({ password });
     if (error) throw error;
     passwordSetupRequired = false;
+    passwordSetupType = '';
     passwordJustSet = true;
     const returnUrl = new URL(window.location.href);
     returnUrl.hash = '';
@@ -1184,6 +1704,10 @@ passwordSetupForm.addEventListener('submit', async event => {
     await setAuthenticatedSession(data.session);
   } catch (error) {
     console.error('Password setup failed', error);
+    if (setupType) {
+      passwordSetupRequired = true;
+      passwordSetupType = setupType;
+    }
     showPasswordSetup(`No se pudo guardar la contraseña: ${error.message}`);
     submit.disabled = false;
     submit.textContent = 'Guardar contraseña';
@@ -1220,7 +1744,11 @@ async function bootstrap() {
     }
     const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
     supabase = createClient(config.url, config.publishableKey);
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        passwordSetupType = 'recovery';
+        passwordSetupRequired = true;
+      }
       queueMicrotask(() => { void setAuthenticatedSession(session); });
     });
     window.addEventListener('pagehide', () => authListener.subscription.unsubscribe(), { once: true });

@@ -25,16 +25,17 @@
       <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
       <p class="form-message" id="authMessage" role="alert" aria-live="polite"></p>
       <button class="primary-btn auth-submit" id="loginSubmit" type="submit">Ingresar</button>
+      <a class="auth-recovery-link" id="forgotPasswordLink" href="#">¿Olvidaste tu contraseña?</a>
     </form>
     <form class="auth-card" id="passwordSetupForm" hidden>
       <img src="icons/icon-192.png" alt="" class="auth-logo">
       <div class="eyebrow">JESÚS EL DESEADO DE LAS NACIONES</div>
-      <h1>Establecer contraseña</h1>
-      <p>Creá una contraseña para completar la activación de tu acceso.</p>
+      <h1 id="passwordSetupTitle">Establecer contraseña</h1>
+      <p id="passwordSetupDescription">Creá una contraseña para completar la activación de tu acceso.</p>
       <label for="newPassword">Nueva contraseña</label>
-      <input id="newPassword" name="password" type="password" autocomplete="new-password" required>
+      <input id="newPassword" name="password" type="password" autocomplete="new-password" minlength="8" required>
       <label for="confirmPassword">Confirmar contraseña</label>
-      <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" required>
+      <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
       <p class="form-message" id="passwordSetupMessage" role="alert" aria-live="polite"></p>
       <button class="primary-btn auth-submit" id="passwordSetupSubmit" type="submit">Guardar contraseña</button>
     </form>
@@ -48,7 +49,7 @@
         <button class="nav-item" data-view="members"><span>♙</span> Miembros y visitas</button>
         <button class="nav-item" data-view="teams"><span>♧</span> Equipos y servidores</button>
         <button class="nav-item" data-view="users" hidden><span>♙</span> Usuarios y accesos</button>
-        <button class="nav-item" data-view="services"><span>✧</span> Cultos y reuniones</button>
+        <button class="nav-item" data-view="services"><span>✧</span> Planificación de cultos</button>
         <button class="nav-item" data-view="calendar"><span>▦</span> Calendario</button>
         <button class="nav-item" data-view="news"><span>▤</span> Comunicaciones</button>
         <button class="nav-item" data-view="approvals"><span>✓</span> Solicitudes</button>
