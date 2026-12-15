@@ -1180,8 +1180,12 @@ function visibleServiceTeams(event, teams) {
 }
 
 function canManageServiceTeam(team) {
-  return Boolean(team) && currentProfile?.rol === 'lider' && team.activo === true &&
-    String(team.lider_id) === String(currentProfile.id);
+  return Boolean(team) && (isAdmin() ||
+    (currentProfile?.rol === 'lider' && String(team.lider_id) === String(currentProfile.id)));
+}
+
+function canManageServiceTasks(team) {
+  return Boolean(team) && (isAdmin() || canManageServiceTeam(team));
 }
 
 function canCreateServicePlan(team) {
@@ -1377,7 +1381,7 @@ function serviceTaskFields(task, servers) {
 
 async function openServiceTaskDialog(plan, team, task, servers) {
   const editing = task?.id != null;
-  if (editing ? !canManageServiceTeam(team) : !canCreateServiceTask(team)) return;
+  if (editing ? !canManageServiceTasks(team) : !canCreateServiceTask(team)) return;
   const detail = serviceDetail;
   const availableServers = servers.filter(server => {
     const id = taskAssigneeId(server);
@@ -1408,34 +1412,39 @@ async function openServiceTaskDialog(plan, team, task, servers) {
 
 function renderServiceTask(task, team, servers) {
   const ownTask = String(task.asignado_a) === String(currentProfile.id);
-  const canEdit = canManageServiceTeam(team);
+  const canEdit = canManageServiceTasks(team);
   const state = String(task.estado || 'pendiente');
+  const response = String(task.respuesta || '');
   const serverName = servers.find(server => String(taskAssigneeId(server)) === String(task.asignado_a));
   const assignee = serverName ? taskAssigneeName(serverName) : ownTask
     ? [currentProfile.nombre, currentProfile.apellido].filter(Boolean).join(' ')
     : 'Servidor asignado';
+  const responseLabel = {
+    pendiente: 'Pendiente de respuesta',
+    aceptada: 'Aceptada',
+    rechazada: 'Asignación rechazada'
+  }[response] || 'Sin respuesta';
   const actions = canEdit
     ? `<button class="action-link" type="button" data-edit-service-task="${escapeHtml(task.id)}">Editar</button>
        <button class="action-link danger-link" type="button" data-delete-service-task="${escapeHtml(task.id)}">Eliminar</button>`
     : currentProfile.rol === 'servidor' && ownTask
       ? `<div class="service-task-actions">
-          ${state === 'pendiente' ? `<button class="action-link" type="button" data-task-state="aceptada" data-task-id="${escapeHtml(task.id)}">Aceptar</button><button class="action-link danger-link" type="button" data-task-state="rechazada" data-task-id="${escapeHtml(task.id)}">Rechazar</button>` : ''}
-          ${state === 'aceptada' ? `<button class="action-link" type="button" data-task-state="en_progreso" data-task-id="${escapeHtml(task.id)}">Marcar en progreso</button>` : ''}
-          ${state === 'aceptada' || state === 'en_progreso' ? `<button class="action-link" type="button" data-task-state="completada" data-task-id="${escapeHtml(task.id)}">Completar</button>` : ''}
-          <button class="action-link" type="button" data-task-response="${escapeHtml(task.id)}">Responder</button>
+          ${response === 'pendiente' ? `<button class="action-link" type="button" data-task-answer="aceptada" data-task-id="${escapeHtml(task.id)}">Aceptar</button><button class="action-link danger-link" type="button" data-task-answer="rechazada" data-task-id="${escapeHtml(task.id)}">Rechazar</button>` : ''}
+          ${response === 'aceptada' && state === 'pendiente' ? `<button class="action-link" type="button" data-task-state="en_progreso" data-task-id="${escapeHtml(task.id)}">Marcar en progreso</button>` : ''}
+          ${state === 'en_progreso' ? `<button class="action-link" type="button" data-task-state="completada" data-task-id="${escapeHtml(task.id)}">Completar</button>` : ''}
         </div>`
       : '';
   return `<article class="service-task">
-    <div class="service-task-heading"><strong>${escapeHtml(task.titulo)}</strong><span class="status ${serviceStateClass(state)}">${escapeHtml(serviceStateLabel(state))}</span></div>
+    <div class="service-task-heading"><strong>${escapeHtml(task.titulo)}</strong><span class="status ${serviceStateClass(state)}" aria-label="Estado de la tarea: ${escapeHtml(serviceStateLabel(state))}">${escapeHtml(serviceStateLabel(state))}</span></div>
     ${task.descripcion ? `<p>${escapeHtml(task.descripcion)}</p>` : ''}
     <small>Asignada a: ${escapeHtml(assignee)} · Fecha límite: ${escapeHtml(task.fecha_limite ? formatCordobaDate(task.fecha_limite, { dateStyle: 'short' }) : 'Sin fecha')}</small>
-    ${task.respuesta ? `<p class="service-task-response"><strong>Respuesta:</strong> ${escapeHtml(task.respuesta)}</p>` : ''}
+    <div class="service-task-assignment-response"><strong>Respuesta de asignación</strong><span class="status ${serviceStateClass(response)}">${escapeHtml(responseLabel)}</span></div>
     ${actions ? `<div class="service-task-footer">${actions}</div>` : ''}
   </article>`;
 }
 
 async function deleteServiceTask(task) {
-  if (!serviceDetail || !canManageServiceTeam(serviceDetail.team)) return;
+  if (!serviceDetail || !canManageServiceTasks(serviceDetail.team)) return;
   const detail = serviceDetail;
   if (!window.confirm(`¿Eliminar la tarea "${task.titulo}"?`)) return;
   try {
@@ -1452,6 +1461,9 @@ async function deleteServiceTask(task) {
 async function updateServiceTaskState(taskId, state) {
   const detail = serviceDetail;
   try {
+    if (!['en_progreso', 'completada'].includes(state)) {
+      throw new Error('El estado de tarea solicitado no está permitido.');
+    }
     const { error } = await supabase.rpc('actualizar_estado_tarea_culto', {
       p_tarea_id: taskId,
       p_estado: state
@@ -1465,20 +1477,23 @@ async function updateServiceTaskState(taskId, state) {
   }
 }
 
-function openServiceTaskResponse(task) {
-  if (currentProfile?.rol !== 'servidor' || String(task.asignado_a) !== String(currentProfile.id)) return;
+async function answerServiceTask(taskId, response) {
   const detail = serviceDetail;
-  openDialog('Responder tarea', `
-    <label for="serviceTaskResponse">Respuesta</label><textarea id="serviceTaskResponse" name="respuesta" rows="4" required>${escapeHtml(task.respuesta || '')}</textarea>`,
-  async formData => {
+  try {
+    if (!['aceptada', 'rechazada'].includes(response)) {
+      throw new Error('La respuesta de asignación solicitada no está permitida.');
+    }
     const { error } = await supabase.rpc('responder_tarea_culto', {
-      p_tarea_id: task.id,
-      p_respuesta: String(formData.get('respuesta') || '').trim()
+      p_tarea_id: taskId,
+      p_respuesta: response
     });
     if (error) throw error;
-    showToast('Respuesta guardada.');
+    showToast(response === 'aceptada' ? 'Asignación aceptada.' : 'Asignación rechazada.');
     if (detail && currentView === 'services') await renderServiceDetail(detail.eventId, detail.teamId);
-  });
+  } catch (error) {
+    console.error('Culto task assignment response failed', error);
+    showToast(`No se pudo responder la asignación: ${error.message}`);
+  }
 }
 
 async function renderServiceDetail(eventId, teamId) {
@@ -1588,9 +1603,8 @@ async function renderServiceDetail(eventId, teamId) {
     content.querySelectorAll('[data-task-state]').forEach(button => button.addEventListener('click', () => {
       void updateServiceTaskState(button.dataset.taskId, button.dataset.taskState);
     }));
-    content.querySelectorAll('[data-task-response]').forEach(button => button.addEventListener('click', () => {
-      const task = tasks.find(item => String(item.id) === button.dataset.taskResponse);
-      if (task) openServiceTaskResponse(task);
+    content.querySelectorAll('[data-task-answer]').forEach(button => button.addEventListener('click', () => {
+      void answerServiceTask(button.dataset.taskId, button.dataset.taskAnswer);
     }));
   } catch (error) {
     if (requestId === servicesRequest) showPageError(error, 'services');
