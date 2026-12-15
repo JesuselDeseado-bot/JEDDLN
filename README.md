@@ -30,10 +30,13 @@ Desde esta carpeta, iniciar un servidor local (por ejemplo, con VS Code y la ext
 - La recuperación de contraseña envía un enlace que regresa a la URL publicada de GitHub Pages y reutiliza el formulario de establecimiento de contraseña.
 - Calendario y actividades se consulta desde `public.eventos`; la lectura respeta RLS y las escrituras administrativas usan exclusivamente `crear_evento`, `editar_evento` y `cancelar_evento`.
 - Planificación de cultos integra eventos, planes por equipo y tareas mediante las tablas y funciones RPC existentes; la lectura y las operaciones respetan RLS y los permisos validados por Supabase.
-- Comunicaciones y solicitudes permanecen pendientes y no muestran datos ficticios.
+- Comunicaciones permite consultar publicaciones y borradores autorizados, filtrar generales, de equipo, importantes y archivadas, y crear, publicar, editar y archivar mediante las RPC existentes.
+- Solicitudes internas permite crear, consultar y seguir necesidades organizativas con comentarios y gestión por equipo. Las solicitudes personales y pastorales se muestran en un circuito separado, limitado a quien las creó y al destinatario seleccionado; únicamente `super_admin` configura los destinatarios habilitados.
+- El Centro de notificaciones consulta las notificaciones propias con RLS, cuenta las no leídas, permite marcarlas mediante RPC, navega solo a módulos permitidos y escucha cambios mediante Supabase Realtime. Los avisos pastorales se presentan de forma genérica.
+- Las escrituras de comunicaciones y solicitudes usan las RPC existentes; las lecturas respetan RLS. El frontend no crea tablas, políticas ni datos de ejemplo.
 - El service worker almacena solo recursos del shell; no guarda respuestas de Supabase ni datos autenticados.
 
 ## Próximas etapas
 1. Probar en el proyecto desplegado un inicio de sesión por cada rol.
-2. Confirmar con datos reales que las políticas RLS y los RPC permiten las operaciones esperadas.
-3. Implementar los módulos pendientes y sus permisos cuando se definan sus contratos.
+2. Confirmar con datos reales que las políticas RLS y los RPC permiten las operaciones esperadas en comunicaciones y solicitudes.
+3. Revisar los flujos privados pastorales con perfiles solicitantes y destinatarios habilitados.

@@ -51,13 +51,24 @@
         <button class="nav-item" data-view="users" hidden><span>♙</span> Usuarios y accesos</button>
         <button class="nav-item" data-view="services"><span>✧</span> Planificación de cultos</button>
         <button class="nav-item" data-view="calendar"><span>▦</span> Calendario</button>
+        <button class="nav-item" data-view="notifications"><span>♧</span> Notificaciones</button>
         <button class="nav-item" data-view="news"><span>▤</span> Comunicaciones</button>
         <button class="nav-item" data-view="approvals"><span>✓</span> Solicitudes</button>
       </nav>
       <div class="sidebar-bottom"><div class="user-mini"><div class="avatar" id="userInitials"></div><div><strong id="userName"></strong><small id="userRole"></small></div></div><button class="logout-btn" id="logoutButton" type="button">Cerrar sesión</button></div>
     </aside>
     <main class="main-area">
-      <header class="topbar"><button class="menu-toggle" id="menuToggle" aria-label="Abrir menú">☰</button><div class="breadcrumb">Comunidad <span>/</span> <strong id="currentPage">Inicio</strong></div><div class="top-actions"><span class="today" id="today"></span><div class="avatar small" id="topInitials"></div></div></header>
+      <header class="topbar"><button class="menu-toggle" id="menuToggle" aria-label="Abrir menú">☰</button><div class="breadcrumb">Comunidad <span>/</span> <strong id="currentPage">Inicio</strong></div><div class="top-actions"><span class="today" id="today"></span><div class="notification-menu" id="notificationMenu">
+        <button class="notification-bell" id="notificationBell" type="button" aria-label="Notificaciones" aria-expanded="false" aria-controls="notificationDropdown">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+          <span class="notification-count" id="notificationCount" hidden></span>
+        </button>
+        <section class="notification-dropdown" id="notificationDropdown" aria-label="Notificaciones recientes" hidden>
+          <div class="notification-dropdown-heading"><strong>Notificaciones</strong><span id="notificationDropdownCount">0 sin leer</span></div>
+          <div class="notification-preview-list" id="notificationPreviewList"><div class="loading-state">Cargando…</div></div>
+          <button class="notification-view-all" id="notificationViewAll" type="button">Ver todas</button>
+        </section>
+      </div><div class="avatar small" id="topInitials"></div></div></header>
       <section class="content" id="content"></section>
       <footer>Jesús el Deseado de las Naciones <span>·</span> Plataforma de gestión de la comunidad</footer>
     </main>
