@@ -1393,6 +1393,23 @@ function canManageCommunication(communication, teams) {
   return Boolean(team) && String(team.lider_id) === String(currentProfile.id);
 }
 
+async function deleteAdminManagedRecord({ rpcName, args, label, successMessage, isCurrent, refresh, button }) {
+  if (!isAdmin()) return;
+  if (!window.confirm(`¿Eliminar definitivamente ${label}? Esta acción no se puede deshacer.`)) return;
+
+  if (button) button.disabled = true;
+  try {
+    const { error } = await supabase.rpc(rpcName, args);
+    if (error) throw error;
+    showToast(successMessage);
+    if (isCurrent()) void refresh();
+  } catch (error) {
+    console.error('Admin deletion failed', error);
+    showToast(`No se pudo eliminar: ${error.message}`);
+    if (button) button.disabled = false;
+  }
+}
+
 function communicationCard(communication, teams, names) {
   const team = teams.find(item => String(item.id) === String(communication.equipo_id));
   const isArchived = communication.estado === 'archivada';
@@ -1406,6 +1423,7 @@ function communicationCard(communication, teams, names) {
     ? `<div class="module-card-actions">
         ${!isArchived ? `<button class="action-link" type="button" data-edit-communication="${escapeHtml(communication.id)}">Editar</button>
         <button class="action-link danger-link" type="button" data-archive-communication="${escapeHtml(communication.id)}">Archivar</button>` : ''}
+        ${isAdmin() ? `<button class="action-link danger-link" type="button" data-delete-communication="${escapeHtml(communication.id)}">Eliminar</button>` : ''}
       </div>`
     : '';
   return `<article class="module-card communication-card">
@@ -1456,6 +1474,21 @@ function renderCommunicationList(items, teams, names) {
       if (item && canManageCommunication(item, teams)) {
         void archiveCommunication(item, teams, communicationsRequest);
       }
+    });
+  });
+  list.querySelectorAll('[data-delete-communication]').forEach(button => {
+    button.addEventListener('click', () => {
+      const item = items.find(communication => String(communication.id) === button.dataset.deleteCommunication);
+      if (!item || !isAdmin()) return;
+      void deleteAdminManagedRecord({
+        rpcName: 'eliminar_comunicacion_admin',
+        args: { p_comunicacion_id: item.id },
+        label: `la comunicación "${item.titulo}"`,
+        successMessage: 'Comunicación eliminada.',
+        isCurrent: () => currentView === 'news',
+        refresh: renderCommunications,
+        button
+      });
     });
   });
 }
@@ -1684,7 +1717,10 @@ function internalRequestCard(request, messages, teams, names) {
       <span>Asignado a: ${escapeHtml(request.asignado_a ? profileLabel(request.asignado_a, names) : 'Sin asignar')}</span>
       <time datetime="${escapeHtml(request.created_at || '')}">${escapeHtml(moduleDate(request.created_at))}</time>
     </div>
-    ${manager ? `<div class="module-card-actions"><button class="action-link" type="button" data-manage-internal="${escapeHtml(request.id)}">Gestionar</button></div>` : ''}
+    ${manager ? `<div class="module-card-actions">
+      <button class="action-link" type="button" data-manage-internal="${escapeHtml(request.id)}">Gestionar</button>
+      ${isAdmin() ? `<button class="action-link danger-link" type="button" data-delete-internal="${escapeHtml(request.id)}">Eliminar</button>` : ''}
+    </div>` : ''}
     <div class="conversation-block">
       <h4>Seguimiento</h4>
       <div class="conversation-list">${thread.length ? thread.map(message => `<div class="conversation-message">
@@ -1716,6 +1752,7 @@ function pastoralRequestCard(request, messages, names) {
     <p class="request-category">${escapeHtml(PASTORAL_CATEGORIES.find(([key]) => key === request.categoria)?.[1] || request.categoria)}</p>
     <p class="module-card-content">${escapeHtml(request.mensaje)}</p>
     <div class="request-details"><span>${escapeHtml(otherParticipant)}</span><time datetime="${escapeHtml(request.created_at || '')}">${escapeHtml(moduleDate(request.created_at))}</time></div>
+    ${isAdmin() ? `<div class="module-card-actions"><button class="action-link danger-link" type="button" data-delete-pastoral="${escapeHtml(request.id)}">Eliminar</button></div>` : ''}
     <div class="conversation-block">
       <h4>Conversación privada</h4>
       <div class="conversation-list">${thread.length ? thread.map(message => `<div class="conversation-message">
@@ -2029,6 +2066,36 @@ async function renderApprovals() {
         if (request && canManageInternalRequest(request, teams)) {
           openInternalManagementDialog(request, teams, requestId);
         }
+      });
+    });
+    content.querySelectorAll('[data-delete-internal]').forEach(button => {
+      button.addEventListener('click', () => {
+        const request = internalRequests.find(item => String(item.id) === button.dataset.deleteInternal);
+        if (!request || !isAdmin()) return;
+        void deleteAdminManagedRecord({
+          rpcName: 'eliminar_solicitud_interna_admin',
+          args: { p_solicitud_id: request.id },
+          label: `la solicitud interna "${request.titulo}" y sus comentarios`,
+          successMessage: 'Solicitud interna eliminada.',
+          isCurrent: () => currentView === 'approvals' && approvalsRequest === requestId,
+          refresh: renderApprovals,
+          button
+        });
+      });
+    });
+    content.querySelectorAll('[data-delete-pastoral]').forEach(button => {
+      button.addEventListener('click', () => {
+        const request = pastoralRequests.find(item => String(item.id) === button.dataset.deletePastoral);
+        if (!request || !isAdmin()) return;
+        void deleteAdminManagedRecord({
+          rpcName: 'eliminar_solicitud_pastoral_admin',
+          args: { p_solicitud_id: request.id },
+          label: `la solicitud pastoral "${request.asunto || 'sin asunto'}" y toda su conversación`,
+          successMessage: 'Solicitud pastoral eliminada.',
+          isCurrent: () => currentView === 'approvals' && approvalsRequest === requestId,
+          refresh: renderApprovals,
+          button
+        });
       });
     });
     content.querySelectorAll('[data-internal-comment]').forEach(form => {
